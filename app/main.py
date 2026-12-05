@@ -300,7 +300,7 @@ def tool_read(tool_call):
         with open(file_path, "r") as f:
             file_contents = f.read()
     except Exception as e:
-        raise RuntimeError(f"Failed to read file {file_path}: {e}")
+        return f"Failed to read file {file_path}: {e}"
     return file_contents
 
 def tool_lsp(tool_call, lsp_client):

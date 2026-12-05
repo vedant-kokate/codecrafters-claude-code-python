@@ -418,11 +418,19 @@ def collect_new_diagnostics(lsp_client):
         + "</new-diagnostics>"
     )
 
+def append_diagnostic_feedback(messages, diagnostic_feedback):
+    for message in reversed(messages):
+        if message.get("role") == "tool":
+            previous_content = message.get("content") or ""
+            message["content"] = f"{previous_content}\n\n{diagnostic_feedback}".strip()
+            return
+    messages.append({"role": "user", "content": diagnostic_feedback})
+
 def run_agent(client, messages, lsp_client=None):
     while True:
         diagnostic_feedback = collect_new_diagnostics(lsp_client)
         if diagnostic_feedback:
-            messages.append({"role": "user", "content": diagnostic_feedback})
+            append_diagnostic_feedback(messages, diagnostic_feedback)
         chat = get_chat_response(client, messages, lsp_client)
         if not chat.choices or len(chat.choices) == 0: raise RuntimeError("no choices in response")
 

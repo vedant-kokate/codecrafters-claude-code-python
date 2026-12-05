@@ -359,8 +359,69 @@ def tool_lsp(tool_call, lsp_client):
     start = result["range"]["start"]
     return f"Defined in {relative_path}:{start['line'] + 1}:{start['character'] + 1}"
 
+def collect_new_diagnostics(lsp_client):
+    if lsp_client is None:
+        return None
+
+    cursor = getattr(lsp_client, "notification_cursor", 0)
+    batch = lsp_client.notifications(after=cursor, timeout_ms=0)
+    lsp_client.notification_cursor = batch["cursor"]
+    current_diagnostics = getattr(lsp_client, "current_diagnostics", {})
+    shown_diagnostics = getattr(lsp_client, "shown_diagnostics", {})
+    updated_uris = set()
+
+    for notification in batch.get("notifications", []):
+        if notification.get("method") != "textDocument/publishDiagnostics":
+            continue
+        params = notification["params"]
+        uri = params["uri"]
+        version = params.get("version")
+        if version is not None and version != get_document_versions(lsp_client).get(uri):
+            continue
+        current_diagnostics[uri] = params.get("diagnostics", [])
+        updated_uris.add(uri)
+
+    lsp_client.current_diagnostics = current_diagnostics
+    new_by_uri = {}
+    for uri in updated_uris:
+        diagnostics = current_diagnostics[uri]
+        previously_shown = shown_diagnostics.get(uri, set())
+        new_diagnostics = [
+            diagnostic
+            for diagnostic in diagnostics
+            if json.dumps(diagnostic, sort_keys=True) not in previously_shown
+        ]
+        shown_diagnostics[uri] = {
+            json.dumps(diagnostic, sort_keys=True) for diagnostic in diagnostics
+        }
+        if new_diagnostics:
+            new_by_uri[uri] = new_diagnostics
+    lsp_client.shown_diagnostics = shown_diagnostics
+
+    if not new_by_uri:
+        return None
+    sections = []
+    for uri, diagnostics in new_by_uri.items():
+        path = Path(unquote(urlparse(uri).path)).resolve()
+        relative_path = os.path.relpath(path, Path.cwd())
+        lines = [f"{relative_path}:"]
+        for diagnostic in diagnostics:
+            start = diagnostic["range"]["start"]
+            lines.append(
+                f"  [Line {start['line'] + 1}:{start['character'] + 1}] {diagnostic['message']}"
+            )
+        sections.append("\n".join(lines))
+    return (
+        "<new-diagnostics>The following new diagnostic issues were detected:\n\n"
+        + "\n\n".join(sections)
+        + "</new-diagnostics>"
+    )
+
 def run_agent(client, messages, lsp_client=None):
     while True:
+        diagnostic_feedback = collect_new_diagnostics(lsp_client)
+        if diagnostic_feedback:
+            messages.append({"role": "user", "content": diagnostic_feedback})
         chat = get_chat_response(client, messages, lsp_client)
         if not chat.choices or len(chat.choices) == 0: raise RuntimeError("no choices in response")
 

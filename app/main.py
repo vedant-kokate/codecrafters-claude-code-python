@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -45,6 +46,20 @@ def get_skill_body(skill_name):
     if not lines or lines[0].strip() != "---":
         return None
     return "\n".join(lines[end + 1:]).strip()
+
+def substitute_skill_arguments(skill_body, skill_arguments):
+    argument_values = skill_arguments.split()
+
+    def replace_placeholder(match):
+        if match.group(1) is not None:
+            index = int(match.group(1))
+            return argument_values[index] if index < len(argument_values) else ""
+        if match.group(2) is not None:
+            index = int(match.group(2))
+            return argument_values[index] if index < len(argument_values) else ""
+        return skill_arguments
+
+    return re.sub(r"\$ARGUMENTS(?:\[(\d+)\])?|\$(\d+)", replace_placeholder, skill_body)
 
 def get_chat_response(client, messages):
     chat = client.chat.completions.create(
@@ -143,11 +158,13 @@ def main():
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
     user_prompt = args.p
     if user_prompt.startswith("/"):
-        skill_name = user_prompt[1:].split(maxsplit=1)[0] if user_prompt[1:].strip() else ""
-        if skill_name:
+        command_parts = user_prompt[1:].split(maxsplit=1)
+        if command_parts:
+            skill_name = command_parts[0]
+            skill_arguments = command_parts[1] if len(command_parts) > 1 else ""
             skill_body = get_skill_body(skill_name)
             if skill_body is not None:
-                user_prompt = skill_body
+                user_prompt = substitute_skill_arguments(skill_body, skill_arguments)
     messages = [{"role": "user", "content": user_prompt}]
     skills_prompt = get_skills_prompt()
     if skills_prompt:

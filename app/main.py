@@ -354,6 +354,8 @@ def tool_lsp(tool_call, lsp_client):
         "textDocument": {"uri": uri},
         "position": position,
     })
+    if not result:
+        return "No definition found."
     definition_uri = urlparse(result["uri"])
     definition_path = Path(unquote(definition_uri.path)).resolve()
     relative_path = os.path.relpath(definition_path, Path.cwd())

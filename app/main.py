@@ -32,6 +32,20 @@ def get_skills_prompt():
         return None
     return "You have access to the following skills:\n\n" + "\n".join(skills)
 
+def get_skill_body(skill_name):
+    skills_dir = Path(".claude/skills").resolve()
+    skill_file = skills_dir / skill_name / "SKILL.md"
+    if skill_file.parent.resolve().parent != skills_dir:
+        return None
+    try:
+        lines = skill_file.read_text().splitlines()
+        end = lines.index("---", 1)
+    except (OSError, ValueError):
+        return None
+    if not lines or lines[0].strip() != "---":
+        return None
+    return "\n".join(lines[end + 1:]).strip()
+
 def get_chat_response(client, messages):
     chat = client.chat.completions.create(
         model="anthropic/claude-haiku-4.5",
@@ -127,7 +141,14 @@ def main():
         raise RuntimeError("OPENROUTER_API_KEY is not set")
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
-    messages = [{"role": "user", "content": args.p}]
+    user_prompt = args.p
+    if user_prompt.startswith("/"):
+        skill_name = user_prompt[1:].split(maxsplit=1)[0] if user_prompt[1:].strip() else ""
+        if skill_name:
+            skill_body = get_skill_body(skill_name)
+            if skill_body is not None:
+                user_prompt = skill_body
+    messages = [{"role": "user", "content": user_prompt}]
     skills_prompt = get_skills_prompt()
     if skills_prompt:
         messages.insert(0, {"role": "system", "content": skills_prompt})

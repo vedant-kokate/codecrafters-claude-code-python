@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from openai import OpenAI
+from .lsp_client import LSPClient
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
@@ -120,7 +121,7 @@ def expand_skill_prompt(prompt):
     skill_arguments = prompt[tokens[index].start():] if index < len(tokens) else ""
     return [substitute_skill_arguments(body, skill_arguments) for body in skill_bodies]
 
-def tool_skill(tool_call, client):
+def tool_skill(tool_call, client, lsp_client=None):
     arguments = json.loads(tool_call.function.arguments)
     skill_name = arguments.get("name")
     if not isinstance(skill_name, str) or not skill_name:
@@ -129,15 +130,12 @@ def tool_skill(tool_call, client):
     if skill_body is None:
         return f"Skill not found: {skill_name}"
     if get_skill_context(skill_name) == "fork":
-        answer = run_agent(client, [{"role": "user", "content": skill_body}])
+        answer = run_agent(client, [{"role": "user", "content": skill_body}], lsp_client)
         return f"Skill {skill_name} ran in a separate context and returned: {answer}"
     return skill_body
 
-def get_chat_response(client, messages):
-    chat = client.chat.completions.create(
-        model="anthropic/claude-haiku-4.5",
-        messages=messages,
-        tools=[
+def get_chat_response(client, messages, lsp_client=None):
+    tools = [
     {
         "type": "function",
         "function": {
@@ -207,8 +205,37 @@ def get_chat_response(client, messages):
                 }
             }
         }
-    }])
-    return chat
+    }]
+    if lsp_client is not None:
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": "LSP",
+                "description": "Returns the file, line, and character where a symbol is defined.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {"type": "string", "enum": ["goToDefinition"]},
+                        "filePath": {
+                            "type": "string",
+                            "description": "Absolute path, or a path relative to the agent's current working directory."
+                        },
+                        "line": {"type": "integer", "minimum": 1, "description": "1-based line number of the symbol."},
+                        "character": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "1-based character offset in UTF-16 code units (same as character count for ASCII)."
+                        }
+                    },
+                    "required": ["operation", "filePath", "line", "character"]
+                }
+            }
+        })
+    return client.chat.completions.create(
+        model="anthropic/claude-haiku-4.5",
+        messages=messages,
+        tools=tools,
+    )
 
 def tool_write(tool_call):
     arguments = json.loads(tool_call.function.arguments)
@@ -235,9 +262,9 @@ def tool_read(tool_call):
         raise RuntimeError(f"Failed to read file {file_path}: {e}")
     return file_contents
 
-def run_agent(client, messages):
+def run_agent(client, messages, lsp_client=None):
     while True:
-        chat = get_chat_response(client, messages)
+        chat = get_chat_response(client, messages, lsp_client)
         if not chat.choices or len(chat.choices) == 0: raise RuntimeError("no choices in response")
 
         choice = chat.choices[0]
@@ -271,8 +298,10 @@ def run_agent(client, messages):
                 file_contents = tool_read(tool_call)
                 messages.append({"role": "tool", "content": file_contents, "tool_call_id": tool_call.id})
             elif tool_call.function.name == "Skill":
-                skill_contents = tool_skill(tool_call, client)
+                skill_contents = tool_skill(tool_call, client, lsp_client)
                 messages.append({"role": "tool", "content": skill_contents, "tool_call_id": tool_call.id})
+            elif tool_call.function.name == "LSP":
+                messages.append({"role": "tool", "content": "LSP is not implemented yet", "tool_call_id": tool_call.id})
             elif tool_call.function.name == "Write":
                 tool_write(tool_call)
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": "File written successfully"})
@@ -294,6 +323,9 @@ def main():
     if not API_KEY:
         raise RuntimeError("OPENROUTER_API_KEY is not set")
 
+    lsp_client = LSPClient.from_environment()
+    if lsp_client is not None:
+        print("LSP client connected", file=sys.stderr)
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
     messages = [
         {"role": "user", "content": prompt}
@@ -302,7 +334,7 @@ def main():
     skills_prompt = get_skills_prompt()
     if skills_prompt:
         messages.insert(0, {"role": "system", "content": skills_prompt})
-    print(run_agent(client, messages))
+    print(run_agent(client, messages, lsp_client))
 
 
 if __name__ == "__main__":

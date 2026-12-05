@@ -61,6 +61,28 @@ def substitute_skill_arguments(skill_body, skill_arguments):
 
     return re.sub(r"\$ARGUMENTS(?:\[(\d+)\])?|\$(\d+)", replace_placeholder, skill_body)
 
+def expand_skill_prompt(prompt):
+    if not prompt.startswith("/"):
+        return [prompt]
+
+    tokens = list(re.finditer(r"\S+", prompt))
+    skill_bodies = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index].group()
+        if not token.startswith("/"):
+            break
+        skill_body = get_skill_body(token[1:])
+        if skill_body is None:
+            break
+        skill_bodies.append(skill_body)
+        index += 1
+
+    if not skill_bodies:
+        return [prompt]
+    skill_arguments = prompt[tokens[index].start():] if index < len(tokens) else ""
+    return [substitute_skill_arguments(body, skill_arguments) for body in skill_bodies]
+
 def get_chat_response(client, messages):
     chat = client.chat.completions.create(
         model="anthropic/claude-haiku-4.5",
@@ -156,16 +178,10 @@ def main():
         raise RuntimeError("OPENROUTER_API_KEY is not set")
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
-    user_prompt = args.p
-    if user_prompt.startswith("/"):
-        command_parts = user_prompt[1:].split(maxsplit=1)
-        if command_parts:
-            skill_name = command_parts[0]
-            skill_arguments = command_parts[1] if len(command_parts) > 1 else ""
-            skill_body = get_skill_body(skill_name)
-            if skill_body is not None:
-                user_prompt = substitute_skill_arguments(skill_body, skill_arguments)
-    messages = [{"role": "user", "content": user_prompt}]
+    messages = [
+        {"role": "user", "content": prompt}
+        for prompt in expand_skill_prompt(args.p)
+    ]
     skills_prompt = get_skills_prompt()
     if skills_prompt:
         messages.insert(0, {"role": "system", "content": skills_prompt})

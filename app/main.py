@@ -486,7 +486,7 @@ def run_agent(client, messages, lsp_client=None):
                     result = subprocess.run(
                         command,
                         shell=True,
-                        cwd=Path(__file__).resolve().parent.parent,
+                        cwd=Path.cwd(),
                         env=environment,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,

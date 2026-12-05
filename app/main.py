@@ -4,6 +4,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from openai import OpenAI
 from .lsp_client import LSPClient
@@ -262,6 +263,43 @@ def tool_read(tool_call):
         raise RuntimeError(f"Failed to read file {file_path}: {e}")
     return file_contents
 
+def tool_lsp(tool_call, lsp_client):
+    arguments = json.loads(tool_call.function.arguments)
+    file_path = Path(arguments["filePath"]).resolve()
+    uri = file_path.as_uri()
+    language_map = getattr(lsp_client, "extension_to_language", None)
+    if language_map is None:
+        language_map = getattr(lsp_client, "extensionToLanguage", {})
+    language_id = language_map[file_path.suffix]
+
+    opened_documents = getattr(lsp_client, "opened_documents", None)
+    if opened_documents is None:
+        opened_documents = set()
+        lsp_client.opened_documents = opened_documents
+    if uri not in opened_documents:
+        lsp_client.notify("textDocument/didOpen", {
+            "textDocument": {
+                "uri": uri,
+                "languageId": language_id,
+                "version": 1,
+                "text": file_path.read_text(),
+            }
+        })
+        opened_documents.add(uri)
+
+    result = lsp_client.request("textDocument/definition", {
+        "textDocument": {"uri": uri},
+        "position": {
+            "line": arguments["line"] - 1,
+            "character": arguments["character"] - 1,
+        },
+    })
+    definition_uri = urlparse(result["uri"])
+    definition_path = Path(unquote(definition_uri.path)).resolve()
+    relative_path = os.path.relpath(definition_path, Path.cwd())
+    start = result["range"]["start"]
+    return f"Defined in {relative_path}:{start['line'] + 1}:{start['character'] + 1}"
+
 def run_agent(client, messages, lsp_client=None):
     while True:
         chat = get_chat_response(client, messages, lsp_client)
@@ -301,7 +339,8 @@ def run_agent(client, messages, lsp_client=None):
                 skill_contents = tool_skill(tool_call, client, lsp_client)
                 messages.append({"role": "tool", "content": skill_contents, "tool_call_id": tool_call.id})
             elif tool_call.function.name == "LSP":
-                messages.append({"role": "tool", "content": "LSP is not implemented yet", "tool_call_id": tool_call.id})
+                result = tool_lsp(tool_call, lsp_client)
+                messages.append({"role": "tool", "content": result, "tool_call_id": tool_call.id})
             elif tool_call.function.name == "Write":
                 tool_write(tool_call)
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": "File written successfully"})

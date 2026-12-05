@@ -52,6 +52,24 @@ def get_skill_body(skill_name):
         return None
     return "\n".join(lines[end + 1:]).strip()
 
+def get_skill_context(skill_name):
+    skills_dir = Path(".claude/skills").resolve()
+    skill_file = skills_dir / skill_name / "SKILL.md"
+    if skill_file.parent.resolve().parent != skills_dir:
+        return None
+    try:
+        lines = skill_file.read_text().splitlines()
+        end = lines.index("---", 1)
+    except (OSError, ValueError):
+        return None
+    if not lines or lines[0].strip() != "---":
+        return None
+    for line in lines[1:end]:
+        key, separator, value = line.partition(":")
+        if separator and key.strip() == "context":
+            return value.strip().strip("\"'")
+    return None
+
 def substitute_skill_arguments(skill_body, skill_arguments):
     argument_values = skill_arguments.split()
 
@@ -102,13 +120,18 @@ def expand_skill_prompt(prompt):
     skill_arguments = prompt[tokens[index].start():] if index < len(tokens) else ""
     return [substitute_skill_arguments(body, skill_arguments) for body in skill_bodies]
 
-def tool_skill(tool_call):
+def tool_skill(tool_call, client):
     arguments = json.loads(tool_call.function.arguments)
     skill_name = arguments.get("name")
     if not isinstance(skill_name, str) or not skill_name:
         return "Skill name is required."
     skill_body = load_skill(skill_name, arguments.get("args") or "")
-    return skill_body if skill_body is not None else f"Skill not found: {skill_name}"
+    if skill_body is None:
+        return f"Skill not found: {skill_name}"
+    if get_skill_context(skill_name) == "fork":
+        answer = run_agent(client, [{"role": "user", "content": skill_body}])
+        return f"Skill {skill_name} ran in a separate context and returned: {answer}"
+    return skill_body
 
 def get_chat_response(client, messages):
     chat = client.chat.completions.create(
@@ -212,21 +235,7 @@ def tool_read(tool_call):
         raise RuntimeError(f"Failed to read file {file_path}: {e}")
     return file_contents
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("-p", required=True)
-    args = p.parse_args()
-    if not API_KEY:
-        raise RuntimeError("OPENROUTER_API_KEY is not set")
-
-    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
-    messages = [
-        {"role": "user", "content": prompt}
-        for prompt in expand_skill_prompt(args.p)
-    ]
-    skills_prompt = get_skills_prompt()
-    if skills_prompt:
-        messages.insert(0, {"role": "system", "content": skills_prompt})
+def run_agent(client, messages):
     while True:
         chat = get_chat_response(client, messages)
         if not chat.choices or len(chat.choices) == 0: raise RuntimeError("no choices in response")
@@ -251,8 +260,7 @@ def main():
                 for tool_call in message.tool_calls
             ]
         else:
-            print(message.content)
-            break
+            return message.content
         messages.append(assistant_message)
 
         if not message.tool_calls:
@@ -263,7 +271,7 @@ def main():
                 file_contents = tool_read(tool_call)
                 messages.append({"role": "tool", "content": file_contents, "tool_call_id": tool_call.id})
             elif tool_call.function.name == "Skill":
-                skill_contents = tool_skill(tool_call)
+                skill_contents = tool_skill(tool_call, client)
                 messages.append({"role": "tool", "content": skill_contents, "tool_call_id": tool_call.id})
             elif tool_call.function.name == "Write":
                 tool_write(tool_call)
@@ -278,6 +286,23 @@ def main():
                 except Exception as e:
                     raise RuntimeError(f"Failed to execute command {command}: {e}")
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("-p", required=True)
+    args = p.parse_args()
+    if not API_KEY:
+        raise RuntimeError("OPENROUTER_API_KEY is not set")
+
+    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
+    messages = [
+        {"role": "user", "content": prompt}
+        for prompt in expand_skill_prompt(args.p)
+    ]
+    skills_prompt = get_skills_prompt()
+    if skills_prompt:
+        messages.insert(0, {"role": "system", "content": skills_prompt})
+    print(run_agent(client, messages))
 
 
 if __name__ == "__main__":

@@ -212,11 +212,11 @@ def get_chat_response(client, messages, lsp_client=None):
             "type": "function",
             "function": {
                 "name": "LSP",
-                "description": "Returns the file, line, and character where a symbol is defined.",
+                "description": "Finds definitions or references for a symbol using one-based line and character positions.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "operation": {"type": "string", "enum": ["goToDefinition"]},
+                        "operation": {"type": "string", "enum": ["goToDefinition", "findReferences"]},
                         "filePath": {
                             "type": "string",
                             "description": "Absolute path, or a path relative to the agent's current working directory."
@@ -287,12 +287,40 @@ def tool_lsp(tool_call, lsp_client):
         })
         opened_documents.add(uri)
 
+    position = {
+        "line": arguments["line"] - 1,
+        "character": arguments["character"] - 1,
+    }
+    if arguments["operation"] == "findReferences":
+        references = lsp_client.request("textDocument/references", {
+            "textDocument": {"uri": uri},
+            "position": position,
+            "context": {"includeDeclaration": True},
+        })
+        if not references:
+            return "No references found."
+
+        references_by_file = {}
+        for reference in references:
+            reference_uri = urlparse(reference["uri"])
+            reference_path = Path(unquote(reference_uri.path)).resolve()
+            relative_path = os.path.relpath(reference_path, Path.cwd())
+            start = reference["range"]["start"]
+            references_by_file.setdefault(relative_path, []).append(
+                f"  Line {start['line'] + 1}:{start['character'] + 1}"
+            )
+        locations = "\n\n".join(
+            f"{path}:\n" + "\n".join(lines)
+            for path, lines in references_by_file.items()
+        )
+        file_count = len(references_by_file)
+        reference_label = "reference" if len(references) == 1 else "references"
+        file_label = "file" if file_count == 1 else "files"
+        return f"Found {len(references)} {reference_label} across {file_count} {file_label}:\n\n{locations}"
+
     result = lsp_client.request("textDocument/definition", {
         "textDocument": {"uri": uri},
-        "position": {
-            "line": arguments["line"] - 1,
-            "character": arguments["character"] - 1,
-        },
+        "position": position,
     })
     definition_uri = urlparse(result["uri"])
     definition_path = Path(unquote(definition_uri.path)).resolve()

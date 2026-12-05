@@ -213,7 +213,7 @@ def get_chat_response(client, messages, lsp_client=None):
             "type": "function",
             "function": {
                 "name": "LSP",
-                "description": "Find definitions or references with one-based line and character positions. For findReferences, target the symbol's current definition; after edits, read the updated file to determine its exact position.",
+                "description": "Find definitions or references with one-based line and character positions. After edits, refresh the definition location before findReferences; use the exact returned position, never an estimated line.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -517,7 +517,7 @@ def main():
     if lsp_client is not None:
         messages.insert(0, {
             "role": "system",
-            "content": "For findReferences, target the symbol's current definition. After a Write changes its file, use Read to inspect the updated file and determine the exact one-based line and character. Do not guess or reuse a pre-edit position.",
+            "content": "After all requested Write edits, complete any requested final findReferences before running tests or responding. First refresh the symbol's location with goToDefinition from a current use (or Read the updated definition), then pass that exact returned filePath, line, and character to findReferences. Positions are one-based; never estimate a shifted line or reuse a pre-edit location.",
         })
     print(run_agent(client, messages, lsp_client))
 

@@ -2,11 +2,35 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 from openai import OpenAI
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
+
+def get_skills_prompt():
+    skills = []
+    for skill_file in sorted(Path(".claude/skills").glob("*/SKILL.md")):
+        lines = skill_file.read_text().splitlines()
+        if not lines or lines[0].strip() != "---":
+            continue
+        try:
+            end = lines.index("---", 1)
+        except ValueError:
+            continue
+        metadata = {}
+        for line in lines[1:end]:
+            key, separator, value = line.partition(":")
+            if separator and key.strip() in ("name", "description"):
+                metadata[key.strip()] = value.strip().strip("\"'")
+        name = metadata.get("name")
+        description = metadata.get("description")
+        if name and description:
+            skills.append(f"- {name}: {description}")
+    if not skills:
+        return None
+    return "You have access to the following skills:\n\n" + "\n".join(skills)
 
 def get_chat_response(client, messages):
     chat = client.chat.completions.create(
@@ -104,6 +128,9 @@ def main():
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
     messages = [{"role": "user", "content": args.p}]
+    skills_prompt = get_skills_prompt()
+    if skills_prompt:
+        messages.insert(0, {"role": "system", "content": skills_prompt})
     while True:
         chat = get_chat_response(client, messages)
         if not chat.choices or len(chat.choices) == 0: raise RuntimeError("no choices in response")

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -212,7 +213,7 @@ def get_chat_response(client, messages, lsp_client=None):
             "type": "function",
             "function": {
                 "name": "LSP",
-                "description": "Finds definitions or references for a symbol using one-based line and character positions.",
+                "description": "Find definitions or references with one-based line and character positions. For findReferences, target the symbol's current definition; after edits, read the updated file to determine its exact position.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -470,7 +471,17 @@ def run_agent(client, messages, lsp_client=None):
                 if not command:
                     raise RuntimeError("command argument is missing in tool call")
                 try:
-                    result = os.popen(command).read()
+                    environment = os.environ.copy()
+                    environment.pop("PYTHONSAFEPATH", None)
+                    result = subprocess.run(
+                        command,
+                        shell=True,
+                        cwd=Path(__file__).resolve().parent.parent,
+                        env=environment,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    ).stdout
                 except Exception as e:
                     raise RuntimeError(f"Failed to execute command {command}: {e}")
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
@@ -493,6 +504,11 @@ def main():
     skills_prompt = get_skills_prompt()
     if skills_prompt:
         messages.insert(0, {"role": "system", "content": skills_prompt})
+    if lsp_client is not None:
+        messages.insert(0, {
+            "role": "system",
+            "content": "For findReferences, target the symbol's current definition. After a Write changes its file, use Read to inspect the updated file and determine the exact one-based line and character. Do not guess or reuse a pre-edit position.",
+        })
     print(run_agent(client, messages, lsp_client))
 
 

@@ -31,7 +31,12 @@ def get_skills_prompt():
             skills.append(f"- {name}: {description}")
     if not skills:
         return None
-    return "You have access to the following skills:\n\n" + "\n".join(skills)
+    return (
+        "You have access to the following skills:\n\n"
+        + "\n".join(skills)
+        + "\n\nIf a skill matches the user's request, call the Skill tool with its name "
+        "and follow the instructions it returns."
+    )
 
 def get_skill_body(skill_name):
     skills_dir = Path(".claude/skills").resolve()
@@ -61,6 +66,20 @@ def substitute_skill_arguments(skill_body, skill_arguments):
 
     return re.sub(r"\$ARGUMENTS(?:\[(\d+)\])?|\$(\d+)", replace_placeholder, skill_body)
 
+def load_skill(skill_name, skill_arguments=None):
+    skill_body = get_skill_body(skill_name)
+    if skill_body is None:
+        return None
+    if (Path(".claude/skills") / skill_name / "scripts").is_dir():
+        skill_body = (
+            f"Skill: {skill_name} (located at .claude/skills/{skill_name})\n"
+            f"Paths in the instructions below are relative to that folder.\n\n"
+            f"{skill_body}"
+        )
+    if skill_arguments is None:
+        return skill_body
+    return substitute_skill_arguments(skill_body, skill_arguments)
+
 def expand_skill_prompt(prompt):
     if not prompt.startswith("/"):
         return [prompt]
@@ -72,15 +91,9 @@ def expand_skill_prompt(prompt):
         token = tokens[index].group()
         if not token.startswith("/"):
             break
-        skill_body = get_skill_body(token[1:])
+        skill_body = load_skill(token[1:])
         if skill_body is None:
             break
-        if (Path(".claude/skills") / token[1:] / "scripts").is_dir():
-            skill_body = (
-                f"Skill: {token[1:]} (located at .claude/skills/{token[1:]})\n"
-                f"Paths in the instructions below are relative to that folder.\n\n"
-                f"{skill_body}"
-            )
         skill_bodies.append(skill_body)
         index += 1
 
@@ -88,6 +101,14 @@ def expand_skill_prompt(prompt):
         return [prompt]
     skill_arguments = prompt[tokens[index].start():] if index < len(tokens) else ""
     return [substitute_skill_arguments(body, skill_arguments) for body in skill_bodies]
+
+def tool_skill(tool_call):
+    arguments = json.loads(tool_call.function.arguments)
+    skill_name = arguments.get("name")
+    if not isinstance(skill_name, str) or not skill_name:
+        return "Skill name is required."
+    skill_body = load_skill(skill_name, arguments.get("args") or "")
+    return skill_body if skill_body is not None else f"Skill not found: {skill_name}"
 
 def get_chat_response(client, messages):
     chat = client.chat.completions.create(
@@ -146,6 +167,21 @@ def get_chat_response(client, messages):
                 "description": "The command to execute"
                 }
             }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "Skill",
+            "description": "Load a skill's instructions into the conversation",
+            "parameters": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string", "description": "The name of the skill to use"},
+                    "args": {"type": "string", "description": "Optional arguments for the skill"}
+                }
             }
         }
     }])
@@ -226,6 +262,9 @@ def main():
             if tool_call.function.name == "Read":
                 file_contents = tool_read(tool_call)
                 messages.append({"role": "tool", "content": file_contents, "tool_call_id": tool_call.id})
+            elif tool_call.function.name == "Skill":
+                skill_contents = tool_skill(tool_call)
+                messages.append({"role": "tool", "content": skill_contents, "tool_call_id": tool_call.id})
             elif tool_call.function.name == "Write":
                 tool_write(tool_call)
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": "File written successfully"})

@@ -75,11 +75,13 @@ def expand_skill_prompt(prompt):
         skill_body = get_skill_body(token[1:])
         if skill_body is None:
             break
-        skill_bodies.append(
-            f"Skill: {token[1:]} (located at .claude/skills/{token[1:]})\n"
-            f"Paths in the instructions below are relative to that folder.\n\n"
-            f"{skill_body}"
-        )
+        if (Path(".claude/skills") / token[1:] / "scripts").is_dir():
+            skill_body = (
+                f"Skill: {token[1:]} (located at .claude/skills/{token[1:]})\n"
+                f"Paths in the instructions below are relative to that folder.\n\n"
+                f"{skill_body}"
+            )
+        skill_bodies.append(skill_body)
         index += 1
 
     if not skill_bodies:

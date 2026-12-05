@@ -238,7 +238,20 @@ def get_chat_response(client, messages, lsp_client=None):
         tools=tools,
     )
 
-def tool_write(tool_call):
+def get_document_versions(lsp_client):
+    versions = getattr(lsp_client, "document_versions", None)
+    if versions is None:
+        versions = {}
+        lsp_client.document_versions = versions
+    return versions
+
+def get_lsp_language_id(lsp_client, file_path):
+    language_map = getattr(lsp_client, "extension_to_language", None)
+    if language_map is None:
+        language_map = getattr(lsp_client, "extensionToLanguage", {})
+    return language_map.get(file_path.suffix)
+
+def tool_write(tool_call, lsp_client=None):
     arguments = json.loads(tool_call.function.arguments)
     file_path = arguments.get("file_path")
     content = arguments.get("content")
@@ -250,6 +263,32 @@ def tool_write(tool_call):
             f.write(content)
     except Exception as e:
         raise RuntimeError(f"Failed to write to file {file_path}: {e}")
+    if lsp_client is None:
+        return
+
+    resolved_path = Path(file_path).resolve()
+    language_id = get_lsp_language_id(lsp_client, resolved_path)
+    if language_id is None:
+        return
+    uri = resolved_path.as_uri()
+    versions = get_document_versions(lsp_client)
+    if uri in versions:
+        version = versions[uri] + 1
+        lsp_client.notify("textDocument/didChange", {
+            "textDocument": {"uri": uri, "version": version},
+            "contentChanges": [{"text": content}],
+        })
+    else:
+        version = 1
+        lsp_client.notify("textDocument/didOpen", {
+            "textDocument": {
+                "uri": uri,
+                "languageId": language_id,
+                "version": version,
+                "text": content,
+            }
+        })
+    versions[uri] = version
 
 def tool_read(tool_call):
     arguments = json.loads(tool_call.function.arguments)
@@ -267,25 +306,17 @@ def tool_lsp(tool_call, lsp_client):
     arguments = json.loads(tool_call.function.arguments)
     file_path = Path(arguments["filePath"]).resolve()
     uri = file_path.as_uri()
-    language_map = getattr(lsp_client, "extension_to_language", None)
-    if language_map is None:
-        language_map = getattr(lsp_client, "extensionToLanguage", {})
-    language_id = language_map[file_path.suffix]
-
-    opened_documents = getattr(lsp_client, "opened_documents", None)
-    if opened_documents is None:
-        opened_documents = set()
-        lsp_client.opened_documents = opened_documents
-    if uri not in opened_documents:
+    versions = get_document_versions(lsp_client)
+    if uri not in versions:
         lsp_client.notify("textDocument/didOpen", {
             "textDocument": {
                 "uri": uri,
-                "languageId": language_id,
+                "languageId": get_lsp_language_id(lsp_client, file_path),
                 "version": 1,
                 "text": file_path.read_text(),
             }
         })
-        opened_documents.add(uri)
+        versions[uri] = 1
 
     position = {
         "line": arguments["line"] - 1,
@@ -370,7 +401,7 @@ def run_agent(client, messages, lsp_client=None):
                 result = tool_lsp(tool_call, lsp_client)
                 messages.append({"role": "tool", "content": result, "tool_call_id": tool_call.id})
             elif tool_call.function.name == "Write":
-                tool_write(tool_call)
+                tool_write(tool_call, lsp_client)
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": "File written successfully"})
             elif tool_call.function.name == "Bash":
                 arguments = json.loads(tool_call.function.arguments)
